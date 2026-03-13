@@ -3,8 +3,6 @@ import os
 import time
 import uuid
 
-import wandb
-
 from src.entities.gaussian_slam import GaussianSLAM
 from src.evaluation.evaluator import Evaluator
 from src.utils.io_utils import load_config
@@ -38,6 +36,13 @@ def get_args():
     parser.add_argument('--seed', type=int)
     parser.add_argument('--submap_using_motion_heuristic', action='store_true')
     parser.add_argument('--new_submap_points_num', type=int)
+    parser.add_argument('--skip_eval', action='store_true')
+    parser.add_argument('--lc_accept_threshold', type=float)
+    parser.add_argument('--lc_initial_temperature', type=float)
+    parser.add_argument('--lc_calib_min_samples', type=int)
+    parser.add_argument('--lc_calib_update_interval', type=int)
+    parser.add_argument('--lc_enable_online_calibration', action='store_true')
+    parser.add_argument('--lc_disable_online_calibration', action='store_true')
     return parser.parse_args()
 
 
@@ -82,6 +87,19 @@ def update_config_with_args(config, args):
         config["mapping"]["new_submap_points_num"] = args.new_submap_points_num
     if args.track_cam_trans_lr:
         config["tracking"]["cam_trans_lr"] = args.track_cam_trans_lr
+    calibration_cfg = config.setdefault("lc", {}).setdefault("calibration", {})
+    if args.lc_accept_threshold is not None:
+        calibration_cfg["accept_threshold"] = args.lc_accept_threshold
+    if args.lc_initial_temperature is not None:
+        calibration_cfg["initial_temperature"] = args.lc_initial_temperature
+    if args.lc_calib_min_samples is not None:
+        calibration_cfg["min_samples"] = args.lc_calib_min_samples
+    if args.lc_calib_update_interval is not None:
+        calibration_cfg["update_interval"] = args.lc_calib_update_interval
+    if args.lc_enable_online_calibration:
+        calibration_cfg["online_update"] = True
+    if args.lc_disable_online_calibration:
+        calibration_cfg["online_update"] = False
     return config
 
 
@@ -89,10 +107,14 @@ if __name__ == "__main__":
     args = get_args()
     config = load_config(args.config_path)
     config = update_config_with_args(config, args)
+    wandb = None
 
     if os.getenv('DISABLE_WANDB') == 'true':
         config["use_wandb"] = False
     if config["use_wandb"]:
+        import wandb as wandb_module
+
+        wandb = wandb_module
         wandb.init(
             project=config["project_name"],
             config=config,
@@ -108,8 +130,9 @@ if __name__ == "__main__":
     gslam = GaussianSLAM(config)
     gslam.run()
 
-    evaluator = Evaluator(gslam.output_path, gslam.output_path / "config.yaml")
-    evaluator.run()
-    if config["use_wandb"]:
+    if not args.skip_eval:
+        evaluator = Evaluator(gslam.output_path, gslam.output_path / "config.yaml")
+        evaluator.run()
+    if config["use_wandb"] and wandb is not None:
         wandb.finish()
     print("All done.✨")

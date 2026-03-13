@@ -110,18 +110,25 @@ def gaussian_registration(src_dict, tgt_dict, config: dict, visualize=False):
     """
     
     # print("Pairwise registration ...")
-    init_overlap = compute_overlap_gaussians(src_dict['gaussians'], tgt_dict['gaussians'], 0.1)
-    if init_overlap< 0.2:
+    min_overlap_ratio = float(config.get("min_overlap_ratio", 0.2))
+    overlap_dist_threshold = float(config.get("overlap_dist_threshold", 0.03))
+    init_overlap = compute_overlap_gaussians(src_dict['gaussians'], tgt_dict['gaussians'], overlap_dist_threshold)
+    if init_overlap < min_overlap_ratio:
         print("Initial overlap between two submaps are too small, skipping ...")
         return {
             'successful': False,
             "pred_tsfm": torch.eye(4).cuda(),
             "gt_tsfm": torch.eye(4).cuda(),
-            "overlap": init_overlap.item()
+            "overlap": float(init_overlap.item()),
+            "residual_mean": float("nan"),
+            "residual_std": float("nan"),
+            "residual_min": float("nan"),
+            "converged_ratio": 0.0,
+            "loss_last_mean": float("nan"),
         }
     
-    src_3dgs, src_view_list = copy.deepcopy(src_dict['gaussians']), copy.deepcopy(src_dict['cameras'])
-    tgt_3dgs, tgt_view_list = copy.deepcopy(tgt_dict['gaussians']), copy.deepcopy(tgt_dict['cameras'])
+    src_3dgs = copy.deepcopy(src_dict['gaussians'])
+    tgt_3dgs = copy.deepcopy(tgt_dict['gaussians'])
     
     # compute gt tsfm
     src_keyframe= src_dict['cameras'][0].get_T.detach()
@@ -137,14 +144,22 @@ def gaussian_registration(src_dict, tgt_dict, config: dict, visualize=False):
     src_desc, tgt_desc = src_dict['kf_desc'], tgt_dict['kf_desc']
     
     score_cross = torch.einsum("id,jd->ij", src_desc.to(device), tgt_desc.to(device))
-    score_best_src, _ = score_cross.topk(1)
-    _, ii = score_best_src.view(-1).topk(2)
+    score_best_src = score_cross.max(dim=1).values
+    score_best_tgt = score_cross.max(dim=0).values
+
+    src_count = int(score_best_src.numel())
+    tgt_count = int(score_best_tgt.numel())
+    src_k = min(2, src_count)
+    tgt_k = min(2, tgt_count)
+
+    src_tie_break = torch.arange(src_count, device=device, dtype=score_best_src.dtype) * 1e-12
+    tgt_tie_break = torch.arange(tgt_count, device=device, dtype=score_best_tgt.dtype) * 1e-12
+
+    ii = torch.argsort(score_best_src - src_tie_break, descending=True)[:src_k]
+    jj = torch.argsort(score_best_tgt - tgt_tie_break, descending=True)[:tgt_k]
     
-    score_best_tgt, _ = score_cross.T.topk(1)
-    _, jj = score_best_tgt.view(-1).topk(2)
-    
-    src_view_list = [src_view_list[i.item()] for i in ii]
-    tgt_view_list = [tgt_view_list[j.item()] for j in jj]
+    src_view_list = [copy.deepcopy(src_dict['cameras'][i.item()]) for i in ii]
+    tgt_view_list = [copy.deepcopy(tgt_dict['cameras'][j.item()]) for j in jj]
     
     pred_list, residual_list, converged_list, loss_log_list = [], [], [], []
     
@@ -181,9 +196,17 @@ def gaussian_registration(src_dict, tgt_dict, config: dict, visualize=False):
     
     
     pred_tsfms = torch.stack(pred_list)
-    residuals = torch.Tensor(residual_list).cuda().float()
+    residuals = torch.tensor(residual_list, dtype=torch.float32, device="cuda")
     # probability based on residuals
-    prob = 1/residuals / (1/residuals).sum()
+    inv_residuals = torch.reciprocal(residuals.clamp(min=1e-6))
+    prob = inv_residuals / inv_residuals.sum()
+
+    residual_mean = float(residuals.mean().item())
+    residual_std = float(residuals.std().item())
+    residual_min = float(residuals.min().item())
+    converged_ratio = float(np.mean([1.0 if item else 0.0 for item in converged_list]))
+    loss_last_values = [float(log[-1]) for log in loss_log_list if len(log) > 0]
+    loss_last_mean = float(np.mean(loss_last_values)) if len(loss_last_values) > 0 else float("nan")
     
     M = torch.sum(prob[:, None, None] * pred_tsfms[:,:3,:3], dim=0)
     try:
@@ -194,7 +217,12 @@ def gaussian_registration(src_dict, tgt_dict, config: dict, visualize=False):
             'successful': False,
             "pred_tsfm": torch.eye(4).cuda(),
             "gt_tsfm": torch.eye(4).cuda(),
-            "overlap": init_overlap.item()
+            "overlap": float(init_overlap.item()),
+            "residual_mean": residual_mean,
+            "residual_std": residual_std,
+            "residual_min": residual_min,
+            "converged_ratio": converged_ratio,
+            "loss_last_mean": loss_last_mean,
         }
     t_w = torch.sum(prob[:, None] * pred_tsfms[:,:3, 3], dim=0)
     
@@ -206,7 +234,12 @@ def gaussian_registration(src_dict, tgt_dict, config: dict, visualize=False):
         "gt_tsfm": gt_tsfm,
         "pred_tsfm": best_tsfm,
         "successful": True,
-        "best_viewpoint": src_view_list[0].get_T
+        "overlap": float(init_overlap.item()),
+        "residual_mean": residual_mean,
+        "residual_std": residual_std,
+        "residual_min": residual_min,
+        "converged_ratio": converged_ratio,
+        "loss_last_mean": loss_last_mean,
     }
     
     if visualize:
@@ -229,6 +262,3 @@ def gaussian_registration(src_dict, tgt_dict, config: dict, visualize=False):
     
     del src_3dgs, src_view_list, tgt_3dgs, tgt_view_list
     return result_dict
-
-
-

@@ -14,8 +14,25 @@ import numpy as np
 import open3d as o3d
 import torch
 from plyfile import PlyData, PlyElement
-from simple_knn._C import distCUDA2
 from torch import nn
+
+try:
+    from simple_knn._C import distCUDA2 as _distCUDA2
+    _SIMPLE_KNN_AVAILABLE = True
+except ModuleNotFoundError:
+    _distCUDA2 = None
+    _SIMPLE_KNN_AVAILABLE = False
+
+
+def distCUDA2(points: torch.Tensor) -> torch.Tensor:
+    if _SIMPLE_KNN_AVAILABLE and _distCUDA2 is not None:
+        return _distCUDA2(points)
+    if points.numel() == 0:
+        return torch.empty((0,), device=points.device, dtype=points.dtype)
+    pairwise_dist = torch.cdist(points, points, p=2)
+    pairwise_dist.fill_diagonal_(float("inf"))
+    nn_dist = torch.min(pairwise_dist, dim=1).values
+    return nn_dist * nn_dist
 
 from src.utils.gaussian_model_utils import (RGB2SH, build_scaling_rotation,
                                             get_expon_lr_func, inverse_sigmoid,

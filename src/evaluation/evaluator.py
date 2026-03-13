@@ -22,6 +22,7 @@ from src.entities.datasets import get_dataset
 from src.entities.gaussian_model import GaussianModel
 from src.evaluation.evaluate_merged_map import (RenderFrames, merge_submaps,
                                                 refine_global_map)
+from src.evaluation.evaluate_loop_calibration import evaluate_loop_calibration
 from src.evaluation.evaluate_reconstruction import evaluate_reconstruction, clean_mesh
 from src.evaluation.evaluate_trajectory import evaluate_trajectory
 from src.utils.io_utils import load_config, save_dict_to_json, log_metrics_to_wandb
@@ -330,6 +331,25 @@ class Evaluator(object):
                         "rendering_metrics_global.png"), dpi=300)
             print(metrics)
 
+    def run_loop_calibration_eval(self):
+        """Evaluates calibrated loop acceptance using saved loop event logs."""
+        log_path = self.checkpoint_path / "loop_calibration_events.jsonl"
+        if not log_path.exists():
+            print("Loop calibration log not found. Skipping loop calibration eval.")
+            return
+
+        print("Running loop calibration evaluation...")
+        calibration_cfg = self.config.get("lc", {}).get("calibration", {})
+        accept_threshold = float(calibration_cfg.get("accept_threshold", 0.6))
+        num_bins = int(calibration_cfg.get("num_bins", 15))
+        metrics = evaluate_loop_calibration(
+            log_path=log_path,
+            output_dir=self.checkpoint_path / "loop_calibration",
+            num_bins=num_bins,
+            accept_threshold=accept_threshold,
+        )
+        print(metrics)
+
     def run(self):
         """ Runs the general evaluation flow """
 
@@ -353,6 +373,18 @@ class Evaluator(object):
             print("Could not run global map eval")
             traceback.print_exc()
 
+        try:
+            self.run_loop_calibration_eval()
+        except Exception:
+            print("Could not run loop calibration eval")
+            traceback.print_exc()
+
         if self.use_wandb: 
-            evals = ["rendering_metrics.json", "reconstruction_metrics.json", "ate_aligned.json", "nvs_eval/results.json"]
+            evals = [
+                "rendering_metrics.json",
+                "reconstruction_metrics.json",
+                "ate_aligned.json",
+                "nvs_eval/results.json",
+                "loop_calibration/loop_calibration_metrics.json",
+            ]
             log_metrics_to_wandb(evals, self.checkpoint_path, "Evaluation")

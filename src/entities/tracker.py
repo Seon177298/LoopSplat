@@ -155,7 +155,14 @@ class Tracker(object):
         gt_depth = np2torch(depth, "cuda")
         depth_mask = gt_depth > 0.0
         gt_trans = np2torch(gt_c2w[:3, 3])
-        gt_quat = np2torch(R.from_matrix(gt_c2w[:3, :3]).as_quat(canonical=True)[[3, 0, 1, 2]])
+        gt_rotation = R.from_matrix(gt_c2w[:3, :3])
+        try:
+            gt_quat_xyzw = gt_rotation.as_quat(canonical=True)
+        except TypeError:
+            gt_quat_xyzw = gt_rotation.as_quat()
+            if gt_quat_xyzw[3] < 0:
+                gt_quat_xyzw = -gt_quat_xyzw
+        gt_quat = np2torch(gt_quat_xyzw[[3, 0, 1, 2]])
         num_iters = self.config["iterations"]
         current_min_loss = float("inf")
 
