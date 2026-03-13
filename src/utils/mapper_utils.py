@@ -205,18 +205,36 @@ def compute_new_points_ids(frustum_points: torch.Tensor, new_pts: torch.Tensor,
     """
     if frustum_points.shape[0] == 0:
         return torch.arange(new_pts.shape[0])
-    if device == "cpu":
-        pts_index = faiss.IndexFlatL2(3)
-    else:
-        pts_index = faiss.index_cpu_to_gpu(faiss.StandardGpuResources(), 0, faiss.IndexFlatL2(3))
-    frustum_points = frustum_points.to(device)
-    new_pts = new_pts.to(device)
-    pts_index.add(frustum_points)
+    use_gpu = (
+        device != "cpu"
+        and hasattr(faiss, "index_cpu_to_gpu")
+        and hasattr(faiss, "StandardGpuResources")
+    )
 
-    split_pos = torch.split(new_pts, 65535, dim=0)
+    if use_gpu:
+        pts_index = faiss.index_cpu_to_gpu(faiss.StandardGpuResources(), 0, faiss.IndexFlatL2(3))
+        frustum_points_search = frustum_points.to(device)
+        new_pts_search = new_pts.to(device)
+        pts_index.add(frustum_points_search)
+    else:
+        pts_index = faiss.IndexFlatL2(3)
+        frustum_points_search = frustum_points.detach().cpu().float()
+        new_pts_search = new_pts.detach().cpu().float()
+        pts_index.add(frustum_points_search.numpy())
+
+    split_pos = torch.split(new_pts_search, 65535, dim=0)
     distances, ids = [], []
     for split_p in split_pos:
-        distance, id = pts_index.search(split_p.float(), 8)
+        if use_gpu:
+            distance, id = pts_index.search(split_p.float(), 8)
+            if not torch.is_tensor(distance):
+                distance = torch.as_tensor(distance)
+            if not torch.is_tensor(id):
+                id = torch.as_tensor(id)
+        else:
+            distance_np, id_np = pts_index.search(split_p.numpy(), 8)
+            distance = torch.from_numpy(distance_np)
+            id = torch.from_numpy(id_np)
         distances.append(distance)
         ids.append(id)
     distances = torch.cat(distances, dim=0)
